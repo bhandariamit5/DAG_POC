@@ -1,0 +1,750 @@
+# Spring Boot Orchestrator (SSE + Dummy Responders)
+
+Below is a **paste-ready** Spring Boot 3 (Java 21) project. Create these files with the exact paths shown.
+
+---
+
+## Project Tree
+
+```
+ms-orchestrator/
+├─ pom.xml
+├─ README.md
+├─ src/main/java/com/example/orchestrator/Application.java
+├─ src/main/java/com/example/orchestrator/controller/RunController.java
+├─ src/main/java/com/example/orchestrator/controller/FlowController.java
+├─ src/main/java/com/example/orchestrator/controller/MockController.java
+├─ src/main/java/com/example/orchestrator/service/FlowConfigService.java
+├─ src/main/java/com/example/orchestrator/service/RunService.java
+├─ src/main/java/com/example/orchestrator/service/StepExecutor.java
+├─ src/main/java/com/example/orchestrator/model/StepId.java
+├─ src/main/java/com/example/orchestrator/model/RunStatus.java
+├─ src/main/java/com/example/orchestrator/model/StepConfig.java
+├─ src/main/java/com/example/orchestrator/model/FlowConfig.java
+├─ src/main/java/com/example/orchestrator/model/EnvConfig.java
+├─ src/main/java/com/example/orchestrator/model/RunEvent.java
+├─ src/main/java/com/example/orchestrator/model/RunRequest.java
+├─ src/main/java/com/example/orchestrator/model/RunSummary.java
+├─ src/main/resources/application.yml
+└─ src/main/resources/config/flows.json
+```
+
+---
+
+## `pom.xml`
+
+```xml
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>ms-orchestrator</artifactId>
+  <version>0.0.1-SNAPSHOT</version>
+  <name>ms-orchestrator</name>
+  <properties>
+    <java.version>21</java.version>
+    <spring.boot.version>3.3.2</spring.boot.version>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>${spring.boot.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-webflux</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-validation</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springdoc</groupId>
+      <artifactId>springdoc-openapi-starter-webflux-ui</artifactId>
+      <version>2.6.0</version>
+    </dependency>
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>
+```
+
+---
+
+## `src/main/java/com/example/orchestrator/Application.java`
+
+```java
+package com.example.orchestrator;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class Application {
+  public static void main(String[] args) {
+    SpringApplication.run(Application.class, args);
+  }
+}
+```
+
+---
+
+## Controllers
+
+### `src/main/java/com/example/orchestrator/controller/RunController.java`
+
+```java
+package com.example.orchestrator.controller;
+
+import com.example.orchestrator.model.RunEvent;
+import com.example.orchestrator.model.RunRequest;
+import com.example.orchestrator.model.RunSummary;
+import com.example.orchestrator.service.RunService;
+import jakarta.validation.Valid;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import reactor.core.publisher.Flux;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/runs")
+public class RunController {
+  private final RunService runService;
+  public RunController(RunService runService) { this.runService = runService; }
+
+  @PostMapping
+  public ResponseEntity<Map<String,String>> start(@Valid @RequestBody RunRequest req) {
+    String id = runService.startRun(req);
+    return ResponseEntity.status(201).body(Map.of("runId", id));
+  }
+
+  @GetMapping(value="/{id}/events", produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+  public Flux<RunEvent> events(@PathVariable String id) {
+    return runService.stream(id);
+  }
+
+  @GetMapping("/{id}")
+  public RunSummary summary(@PathVariable String id) {
+    return runService.summary(id);
+  }
+
+  @PostMapping("/{id}/cancel")
+  public ResponseEntity<Void> cancel(@PathVariable String id) {
+    runService.cancel(id);
+    return ResponseEntity.accepted().build();
+  }
+
+  @GetMapping(value="/{id}/logs.ndjson", produces="application/x-ndjson")
+  public ResponseEntity<byte[]> logs(@PathVariable String id) {
+    String ndjson = runService.logsNdjson(id);
+    return ResponseEntity.ok(ndjson.getBytes(StandardCharsets.UTF_8));
+  }
+}
+```
+
+### `src/main/java/com/example/orchestrator/controller/FlowController.java`
+
+```java
+package com.example.orchestrator.controller;
+
+import com.example.orchestrator.model.FlowConfig;
+import com.example.orchestrator.service.FlowConfigService;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.Map;
+
+@RestController
+@RequestMapping("/flows")
+public class FlowController {
+  private final FlowConfigService service;
+  public FlowController(FlowConfigService service){ this.service = service; }
+
+  @GetMapping
+  public Map<String, FlowConfig> list(){ return service.all(); }
+
+  @PostMapping("/reload")
+  public ResponseEntity<Void> reload(){ service.reload(); return ResponseEntity.accepted().build(); }
+}
+```
+
+### `src/main/java/com/example/orchestrator/controller/MockController.java`
+
+```java
+package com.example.orchestrator.controller;
+
+import com.example.orchestrator.model.StepId;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.Map;
+
+@RestController
+@RequestMapping("/mock")
+public class MockController {
+
+  @RequestMapping(path="/{stepId}", method={RequestMethod.GET, RequestMethod.POST})
+  public ResponseEntity<Map<String,Object>> mock(
+      @PathVariable StepId stepId,
+      @RequestHeader(name="X-Latency-Ms", required=false) Integer latencyMs,
+      @RequestHeader(name="X-Force-Fail", required=false) String forceFail,
+      @RequestHeader Map<String,String> headers,
+      @RequestBody(required=false) Map<String,Object> body
+  ) throws InterruptedException {
+    int delay = (latencyMs!=null)? latencyMs : 50 + (int)(Math.random()*250);
+    Thread.sleep(delay);
+    boolean fail = "1".equals(forceFail);
+    if (fail) {
+      return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(
+          "stepId", stepId.name(),
+          "ok", false,
+          "error", "Forced failure",
+          "latencyMs", delay,
+          "echo", Map.of("headers", headers, "body", body)
+      ));
+    }
+    return ResponseEntity.ok(Map.of(
+        "stepId", stepId.name(),
+        "ok", true,
+        "latencyMs", delay,
+        "echo", Map.of("headers", headers, "body", body)
+    ));
+  }
+}
+```
+
+---
+
+## Services
+
+### `src/main/java/com/example/orchestrator/service/FlowConfigService.java`
+
+```java
+package com.example.orchestrator.service;
+
+import com.example.orchestrator.model.FlowConfig;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
+import org.springframework.stereotype.Service;
+
+import java.io.File;
+import java.io.InputStream;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+@Service
+public class FlowConfigService {
+  private final ObjectMapper mapper = new ObjectMapper();
+  private final AtomicReference<Map<String, FlowConfig>> flowsRef = new AtomicReference<>();
+
+  @PostConstruct
+  public void init() { reload(); }
+
+  public synchronized void reload() {
+    try {
+      File external = new File("config/flows.json");
+      if (external.exists()) {
+        Map<String, FlowConfig> flows = mapper.readValue(external, new TypeReference<>(){});
+        flowsRef.set(flows);
+        return;
+      }
+      try (InputStream is = getClass().getResourceAsStream("/config/flows.json")) {
+        Map<String, FlowConfig> flows = mapper.readValue(is, new TypeReference<>(){});
+        flowsRef.set(flows);
+      }
+    } catch (Exception e) {
+      throw new RuntimeException("Failed to load flows.json", e);
+    }
+  }
+
+  public Map<String, FlowConfig> all() { return flowsRef.get(); }
+
+  public FlowConfig get(String id) {
+    FlowConfig fc = flowsRef.get().get(id);
+    if (fc == null) throw new IllegalArgumentException("Unknown flowId: " + id);
+    return fc;
+  }
+}
+```
+
+### `src/main/java/com/example/orchestrator/service/RunService.java`
+
+```java
+package com.example.orchestrator.service;
+
+import com.example.orchestrator.model.*;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
+
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@Service
+public class RunService {
+  private final FlowConfigService flowConfigService;
+  private final StepExecutor stepExecutor;
+
+  public RunService(FlowConfigService flowConfigService, StepExecutor stepExecutor) {
+    this.flowConfigService = flowConfigService;
+    this.stepExecutor = stepExecutor;
+  }
+
+  record RunState(String runId, String flowId, long startedAt, List<RunEvent> events, Sinks.Many<RunEvent> sink, AtomicBoolean canceled) {}
+  private final Map<String, RunState> runs = new ConcurrentHashMap<>();
+
+  public String startRun(RunRequest req) {
+    String runId = "run-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0,8);
+    FlowConfig flow = flowConfigService.get(req.flowId());
+    var sink = Sinks.many().multicast().onBackpressureBuffer();
+    var state = new RunState(runId, flow.id(), System.currentTimeMillis(), new ArrayList<>(), sink, new AtomicBoolean(false));
+    runs.put(runId, state);
+
+    // Emit queued for all steps
+    List<StepId> ordered = new ArrayList<>();
+    ordered.addAll(flow.groups().A());
+    ordered.addAll(flow.groups().B());
+    ordered.addAll(flow.groups().C());
+    ordered.forEach(stepId -> emit(state, new RunEvent(runId, stepId, RunStatus.queued, null, null, null, null, null)));
+
+    // Orchestrate async
+    Flux.fromIterable(ordered)
+        .concatMap(stepId -> {
+          if (state.canceled.get()) {
+            return Flux.just(new RunEvent(runId, stepId, RunStatus.skipped, null, null, null, null, null));
+          }
+          boolean continueOnFailure = Boolean.TRUE.equals(req.continueOnFailure());
+          if (!continueOnFailure && state.events.stream().anyMatch(e -> e.status() == RunStatus.failure)) {
+            return Flux.just(new RunEvent(runId, stepId, RunStatus.skipped, null, null, null, null, null));
+          }
+          StepConfig sc = flow.steps().get(stepId);
+          return stepExecutor.execute(stepId, sc, req, runId);
+        })
+        .doOnNext(ev -> emit(state, ev))
+        .doOnComplete(() -> state.sink.tryEmitComplete())
+        .subscribe();
+
+    return runId;
+  }
+
+  private void emit(RunState state, RunEvent ev) {
+    state.events.add(ev);
+    state.sink.tryEmitNext(ev);
+  }
+
+  public Flux<RunEvent> stream(String runId) {
+    var state = runs.get(runId);
+    if (state == null) return Flux.error(new IllegalArgumentException("Unknown runId"));
+    return Flux.fromIterable(state.events).concatWith(state.sink.asFlux());
+  }
+
+  public RunSummary summary(String runId) {
+    var s = runs.get(runId);
+    if (s == null) throw new IllegalArgumentException("Unknown runId");
+    Long ended = s.events.stream().map(RunEvent::tEnd).filter(Objects::nonNull).max(Long::compare).orElse(null);
+    int passed = (int) s.events.stream().filter(e -> e.status()==RunStatus.success).count();
+    int failed = (int) s.events.stream().filter(e -> e.status()==RunStatus.failure).count();
+    int skipped = (int) s.events.stream().filter(e -> e.status()==RunStatus.skipped).count();
+    int total = (int) s.events.stream().filter(e -> e.status()!=RunStatus.queued).count();
+    Long duration = (ended!=null) ? (ended - s.startedAt) : null;
+    return new RunSummary(runId, s.flowId, s.startedAt, ended, new RunSummary.Counts(total, passed, failed, skipped), duration, s.events);
+  }
+
+  public String logsNdjson(String runId) {
+    var s = runs.get(runId);
+    if (s == null) throw new IllegalArgumentException("Unknown runId");
+    var sb = new StringBuilder();
+    com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (var ev : s.events) {
+      try { sb.append(mapper.writeValueAsString(ev)).append("\n"); } catch (Exception ignored) {}
+    }
+    return sb.toString();
+  }
+
+  public void cancel(String runId) {
+    var s = runs.get(runId);
+    if (s != null) s.canceled.set(true);
+  }
+}
+```
+
+### `src/main/java/com/example/orchestrator/service/StepExecutor.java`
+
+```java
+package com.example.orchestrator.service;
+
+import com.example.orchestrator.model.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
+import java.util.Map;
+
+@Service
+public class StepExecutor {
+  private final WebClient webClient;
+
+  public StepExecutor(@Value("${orchestrator.responderBaseUrl:http://localhost:8080}") String baseUrl) {
+    this.webClient = WebClient.builder().baseUrl(baseUrl).build();
+  }
+
+  public Flux<RunEvent> execute(StepId stepId, StepConfig sc, RunRequest req, String runId) {
+    long start = System.currentTimeMillis();
+    RunEvent running = new RunEvent(runId, stepId, RunStatus.running, start, null, null, null, null);
+    return Mono.just(running).flux().concatWith(callResponder(stepId, sc, req, runId, start));
+  }
+
+  private Mono<RunEvent> callResponder(StepId stepId, StepConfig sc, RunRequest req, String runId, long tStart) {
+    // Merge headers: env + default + overrides + auth
+    java.util.Map<String,String> headers = new java.util.HashMap<>();
+    if (req.env()!=null && req.env().headers()!=null) headers.putAll(req.env().headers());
+    if (sc.defaultHeaders()!=null) headers.putAll(sc.defaultHeaders());
+    RunRequest.StepOverride ov = (req.overrides()!=null)? req.overrides().get(stepId): null;
+    if (ov!=null && ov.headers()!=null) headers.putAll(ov.headers());
+    if (req.auth()!=null && req.auth().bearer()!=null) headers.put("Authorization", "Bearer " + req.auth().bearer());
+
+    Integer latencyMs = (ov!=null)? ov.latencyMs(): null;
+    Boolean forceFail = (ov!=null)? ov.forceFail(): null;
+    if (latencyMs!=null) headers.put("X-Latency-Ms", String.valueOf(latencyMs));
+    if (forceFail!=null && forceFail) headers.put("X-Force-Fail", "1");
+
+    int timeoutMs = (ov!=null && ov.timeoutMs()!=null)? ov.timeoutMs(): (sc.timeoutMs()!=null? sc.timeoutMs(): 15000);
+
+    WebClient.RequestHeadersSpec<?> spec = ("POST".equalsIgnoreCase(sc.method()))
+        ? webClient.post().uri(sc.path()).contentType(MediaType.APPLICATION_JSON).bodyValue((ov!=null && ov.body()!=null)? ov.body(): (sc.defaultBody()!=null? sc.defaultBody(): java.util.Map.of("stepId", stepId.name())))
+        : webClient.get().uri(sc.path());
+
+    for (Map.Entry<String,String> e: headers.entrySet()) {
+      spec = spec.header(e.getKey(), e.getValue());
+    }
+
+    return spec.exchangeToMono(resp -> {
+          int code = resp.rawStatusCode();
+          return resp.bodyToMono(String.class).defaultIfEmpty("")
+              .map(body -> new RunEvent(runId, stepId,
+                  (code>=200 && code<300)? RunStatus.success: RunStatus.failure,
+                  tStart,
+                  System.currentTimeMillis(),
+                  System.currentTimeMillis()-tStart,
+                  new RunEvent.HttpInfo(code, body.getBytes().length),
+                  (code>=200 && code<300)? null: ("HTTP " + code)));
+        })
+        .timeout(Duration.ofMillis(timeoutMs))
+        .onErrorResume(ex -> Mono.just(new RunEvent(runId, stepId, RunStatus.failure, tStart, System.currentTimeMillis(), System.currentTimeMillis()-tStart, new RunEvent.HttpInfo(null, null), ex.getMessage())));
+  }
+}
+```
+
+---
+
+## Models
+
+### `src/main/java/com/example/orchestrator/model/StepId.java`
+
+```java
+package com.example.orchestrator.model;
+public enum StepId { A1,A2,A3,A4,B1,B2,B3,B4,C1,C2,C3,C4 }
+```
+
+### `src/main/java/com/example/orchestrator/model/RunStatus.java`
+
+```java
+package com.example.orchestrator.model;
+public enum RunStatus { queued, running, success, failure, skipped, canceled }
+```
+
+### `src/main/java/com/example/orchestrator/model/StepConfig.java`
+
+```java
+package com.example.orchestrator.model;
+
+import jakarta.validation.constraints.NotBlank;
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record StepConfig(
+    StepId id,
+    @NotBlank String group,
+    @NotBlank String method,
+    @NotBlank String path,
+    java.util.Map<String,String> defaultHeaders,
+    Object defaultBody,
+    Integer timeoutMs
+) {}
+```
+
+### `src/main/java/com/example/orchestrator/model/FlowConfig.java`
+
+```java
+package com.example.orchestrator.model;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.Map;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record FlowConfig(
+    String id,
+    String name,
+    Groups groups,
+    Map<StepId, StepConfig> steps
+) {
+  public record Groups(java.util.List<StepId> A, java.util.List<StepId> B, java.util.List<StepId> C) {}
+}
+```
+
+### `src/main/java/com/example/orchestrator/model/EnvConfig.java`
+
+```java
+package com.example.orchestrator.model;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record EnvConfig(String baseUrl, java.util.Map<String,String> headers) {}
+```
+
+### `src/main/java/com/example/orchestrator/model/RunEvent.java`
+
+```java
+package com.example.orchestrator.model;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record RunEvent(
+    String runId,
+    StepId stepId,
+    RunStatus status,
+    Long tStart,
+    Long tEnd,
+    Long durationMs,
+    HttpInfo http,
+    String error
+) {
+  public record HttpInfo(Integer status, Integer size) {}
+}
+```
+
+### `src/main/java/com/example/orchestrator/model/RunRequest.java`
+
+```java
+package com.example.orchestrator.model;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import jakarta.validation.constraints.NotBlank;
+import java.util.Map;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record RunRequest(
+    @NotBlank String flowId,
+    EnvConfig env,
+    Boolean continueOnFailure,
+    Map<StepId, StepOverride> overrides,
+    Auth auth
+) {
+  public record StepOverride(java.util.Map<String,String> headers, Object body, Integer timeoutMs, Boolean forceFail, Integer latencyMs) {}
+  public record Auth(String bearer) {}
+}
+```
+
+### `src/main/java/com/example/orchestrator/model/RunSummary.java`
+
+```java
+package com.example.orchestrator.model;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record RunSummary(
+    String runId,
+    String flowId,
+    long startedAt,
+    Long endedAt,
+    Counts counts,
+    Long durationMs,
+    java.util.List<RunEvent> events
+) {
+  public record Counts(int total, int passed, int failed, int skipped) {}
+}
+```
+
+---
+
+## `src/main/resources/application.yml`
+
+```yaml
+server:
+  port: 8080
+
+spring:
+  main:
+    web-application-type: reactive
+
+orchestrator:
+  responderBaseUrl: "http://localhost:${server.port:8080}"
+```
+
+---
+
+## `src/main/resources/config/flows.json`
+
+```json
+{
+  "alpha": {
+    "id": "alpha",
+    "name": "Alpha Flow",
+    "groups": {
+      "A": ["A1","A2","A3","A4"],
+      "B": ["B1","B2","B3","B4"],
+      "C": ["C1","C2","C3","C4"]
+    },
+    "steps": {
+      "A1": { "id":"A1","group":"A","method":"POST","path":"/mock/A1","defaultBody":{"foo":"bar"} },
+      "A2": { "id":"A2","group":"A","method":"GET","path":"/mock/A2" },
+      "A3": { "id":"A3","group":"A","method":"POST","path":"/mock/A3" },
+      "A4": { "id":"A4","group":"A","method":"GET","path":"/mock/A4" },
+      "B1": { "id":"B1","group":"B","method":"GET","path":"/mock/B1" },
+      "B2": { "id":"B2","group":"B","method":"POST","path":"/mock/B2" },
+      "B3": { "id":"B3","group":"B","method":"GET","path":"/mock/B3" },
+      "B4": { "id":"B4","group":"B","method":"POST","path":"/mock/B4" },
+      "C1": { "id":"C1","group":"C","method":"GET","path":"/mock/C1" },
+      "C2": { "id":"C2","group":"C","method":"POST","path":"/mock/C2" },
+      "C3": { "id":"C3","group":"C","method":"GET","path":"/mock/C3" },
+      "C4": { "id":"C4","group":"C","method":"POST","path":"/mock/C4" }
+    }
+  }
+}
+```
+
+---
+
+## `README.md`
+
+````markdown
+# Microservice Orchestrator (Spring Boot 3)
+
+Runs A1–A4 → B1–B4 → C1–C4 against **dummy responders**, streams **SSE** events for an Angular DAG UI, and exposes summaries + NDJSON logs.
+
+## Quick Start
+
+```bash
+# Prereqs: Java 21, Maven
+mvn spring-boot:run
+````
+
+OpenAPI UI: `http://localhost:8080/swagger-ui.html`
+
+### Start a Run
+
+```bash
+curl -s -X POST http://localhost:8080/runs -H 'Content-Type: application/json' -d '{
+  "flowId":"alpha",
+  "continueOnFailure": false
+}'
+# => { "runId": "run-..." }
+```
+
+### Stream Events (SSE)
+
+```bash
+curl -N http://localhost:8080/runs/<runId>/events
+```
+
+### Get Summary
+
+```bash
+curl -s http://localhost:8080/runs/<runId> | jq
+```
+
+### NDJSON Logs
+
+```bash
+curl -s http://localhost:8080/runs/<runId>/logs.ndjson
+```
+
+## Notes
+
+* Dummy responders at `/mock/{stepId}` accept headers:
+
+  * `X-Latency-Ms`: fixed delay (ms)
+  * `X-Force-Fail: 1` to force 500
+* `orchestrator.responderBaseUrl` points the StepExecutor back to the same service by default.
+* Edit `src/main/resources/config/flows.json` or mount `config/flows.json` and call `POST /flows/reload`.
+
+````
+
+---
+
+### Optional CORS helper (for Angular on http://localhost:4200)
+If you need CORS during local dev, add this file:
+
+**`src/main/java/com/example/orchestrator/config/CorsConfig.java`**
+```java
+package com.example.orchestrator.config;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.CorsFilter;
+
+import java.util.List;
+
+@Configuration
+public class CorsConfig {
+  @Bean
+  public CorsFilter corsFilter() {
+    CorsConfiguration c = new CorsConfiguration();
+    c.setAllowedOrigins(List.of("http://localhost:4200"));
+    c.setAllowedMethods(List.of("GET","POST","OPTIONS"));
+    c.setAllowedHeaders(List.of("*"));
+    c.setExposedHeaders(List.of("*"));
+    c.setAllowCredentials(true);
+    UrlBasedCorsConfigurationSource s = new UrlBasedCorsConfigurationSource();
+    s.registerCorsConfiguration("/**", c);
+    return new CorsFilter(s);
+  }
+}
+````
+
+---
+
+**How to use**
+
+1. Create a folder `ms-orchestrator/` and paste files per paths above.
+2. Run `mvn spring-boot:run`.
+3. POST `/runs`, subscribe to `/runs/{id}/events`, and watch the DAG update from your Angular app.
