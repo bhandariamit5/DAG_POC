@@ -1,0 +1,26 @@
+{
+  "alpha": {
+    "id": "alpha",
+    "name": "Alpha Flow",
+    "groups": {
+      "A": ["A1","A2","A3","A4"],
+      "B": ["B1","B2","B3","B4"],
+      "C": ["C1","C2","C3","C4"]
+    },
+    "steps": {
+      "A1": { "id":"A1","group":"A","method":"POST","path":"/mock/A1","defaultBody":{"foo":"bar"} },
+      "A2": { "id":"A2","group":"A","method":"GET","path":"/mock/A2" },
+      "A3": { "id":"A3","group":"A","method":"POST","path":"/mock/A3" },
+      "A4": { "id":"A4","group":"A","method":"GET","path":"/mock/A4" },
+      "B1": { "id":"B1","group":"B","method":"GET","path":"/mock/B1" },
+      "B2": { "id":"B2","group":"B","method":"POST","path":"/mock/B2" },
+      "B3": { "id":"B3","group":"B","method":"GET","path":"/mock/B3" },
+      "B4": { "id":"B4","group":"B","method":"POST","path":"/mock/B4" },
+      "C1": { "id":"C1","group":"C","method":"GET","path":"/mock/C1" },
+      "C2": { "id":"C2","group":"C","method":"POST","path":"/mock/C2" },
+      "C3": { "id":"C3","group":"C","method":"GET","path":"/mock/C3" },
+      "C4": { "id":"C4","group":"C","method":"POST","path":"/mock/C4" }
+    }
+  }
+}
+
